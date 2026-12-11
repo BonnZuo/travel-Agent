@@ -4,13 +4,24 @@ import { dirname } from "node:path";
 
 const now = () => new Date().toISOString();
 const json = (value) => JSON.stringify(value ?? null);
-const parse = (value) => (value ? JSON.parse(value) : undefined);
+const parse = (value) => (value ? JSON.parse(value) ?? undefined : undefined);
 
 export function openDatabase(filePath) {
   mkdirSync(dirname(filePath), { recursive: true });
   const db = new DatabaseSync(filePath);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS accounts (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      salt TEXT NOT NULL,
+      password_hash TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS account_sessions (
+      token_hash TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS trips (
       id TEXT PRIMARY KEY,
       user_id TEXT,
@@ -50,6 +61,14 @@ export function openDatabase(filePath) {
       FOREIGN KEY(trip_id) REFERENCES trips(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_trip_revisions_trip_id ON trip_revisions(trip_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS trip_travel_notes (
+      id TEXT PRIMARY KEY,
+      trip_id TEXT NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+      url TEXT NOT NULL,
+      excerpt TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(trip_id, url)
+    );
     CREATE TABLE IF NOT EXISTS trip_shares (
       token TEXT PRIMARY KEY,
       trip_id TEXT NOT NULL UNIQUE,
@@ -177,8 +196,45 @@ export function openDatabase(filePath) {
   }
 
   return {
-    list() {
-      return db.prepare("SELECT * FROM trips ORDER BY updated_at DESC").all().map(toTrip);
+    list(userId = null) {
+      return db.prepare("SELECT * FROM trips WHERE user_id IS ? ORDER BY updated_at DESC").all(userId).map(toTrip);
+    },
+    hasAccounts() {
+      return Boolean(db.prepare("SELECT 1 FROM accounts LIMIT 1").get());
+    },
+    findAccount(username) {
+      return db.prepare("SELECT id, username, salt, password_hash AS passwordHash FROM accounts WHERE username = ?").get(username);
+    },
+    createAccount({ id, username, salt, passwordHash }, claimLocalTrips) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const first = !db.prepare("SELECT 1 FROM accounts LIMIT 1").get();
+        const created = db.prepare("INSERT INTO accounts VALUES (?, ?, ?, ?) ON CONFLICT(username) DO NOTHING").run(id, username, salt, passwordHash).changes > 0;
+        if (first && created && claimLocalTrips) {
+          db.prepare("UPDATE trips SET user_id = ?, version = version + 1 WHERE user_id IS NULL").run(id);
+        }
+        db.exec("COMMIT");
+        return created;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    findAccountSession(tokenHash, time) {
+      return db.prepare(`
+        SELECT accounts.id, accounts.username FROM account_sessions
+        JOIN accounts ON accounts.id = account_sessions.account_id
+        WHERE token_hash = ? AND expires_at > ?
+      `).get(tokenHash, time);
+    },
+    saveAccountSession(tokenHash, accountId, expiresAt) {
+      db.prepare("INSERT INTO account_sessions VALUES (?, ?, ?)").run(tokenHash, accountId, expiresAt);
+    },
+    deleteAccountSession(tokenHash) {
+      db.prepare("DELETE FROM account_sessions WHERE token_hash = ?").run(tokenHash);
+    },
+    deleteExpiredAccountSessions(time) {
+      db.prepare("DELETE FROM account_sessions WHERE expires_at <= ?").run(time);
     },
     find(id) {
       return toTrip(db.prepare("SELECT * FROM trips WHERE id = ?").get(id));
@@ -191,6 +247,20 @@ export function openDatabase(filePath) {
     saveTripWithRevision,
     listRevisions(tripId) {
       return db.prepare("SELECT * FROM trip_revisions WHERE trip_id = ? ORDER BY created_at DESC").all(tripId).map(toRevision);
+    },
+    listTravelNotes(tripId) {
+      return db.prepare("SELECT id, url, excerpt FROM trip_travel_notes WHERE trip_id = ? ORDER BY created_at, id").all(tripId);
+    },
+    saveTravelNote(tripId, { id, url, excerpt }) {
+      return db.prepare(`
+        INSERT INTO trip_travel_notes (id, trip_id, url, excerpt, created_at)
+        SELECT ?, ?, ?, ?, ?
+        WHERE (SELECT COUNT(*) FROM trip_travel_notes WHERE trip_id = ?) < 8
+        ON CONFLICT(trip_id, url) DO NOTHING
+      `).run(id, tripId, url, excerpt, now(), tripId).changes > 0;
+    },
+    deleteTravelNote(tripId, id) {
+      return db.prepare("DELETE FROM trip_travel_notes WHERE trip_id = ? AND id = ?").run(tripId, id).changes > 0;
     },
     findShareByTrip(tripId) {
       return db.prepare("SELECT token, trip_id AS tripId, created_at AS createdAt FROM trip_shares WHERE trip_id = ?").get(tripId);

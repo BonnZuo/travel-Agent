@@ -1,8 +1,9 @@
+import { registerIsolatedAccount, authenticatedFetch } from "../tools/test-support/account.mjs";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, relative, isAbsolute } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -27,7 +28,7 @@ async function startTestServer(directory) {
   return { child, baseUrl: `http://localhost:${port}` };
 }
 
-async function jsonRequest(url, options = {}) {
+async function jsonRequest(fetch, url, options = {}) {
   const response = await fetch(url, { headers: { "content-type": "application/json" }, ...options });
   const body = await response.json();
   assert.equal(response.ok, true, body.error);
@@ -40,9 +41,15 @@ test("照片可上传、读取并删除，元数据与文件保持一致", async
   t.after(async () => {
     child.kill("SIGTERM");
     await new Promise((resolve) => child.once("exit", resolve));
+    const childPath = relative(resolve(tmpdir()), resolve(directory));
+    assert.ok(childPath && !childPath.startsWith("..") && !isAbsolute(childPath) && directory.includes("travel-agent-api-"));
     await rm(directory, { recursive: true, force: true });
   });
 
+  assert.equal((await globalThis.fetch(`${baseUrl}/api/trips`)).status, 401);
+  const cookie = await registerIsolatedAccount(baseUrl);
+  const fetch = (url, options) => authenticatedFetch(cookie, url, options);
+  const json = (url, options) => jsonRequest(fetch, url, options);
   assert.equal((await fetch(`${baseUrl}/.env.local`)).status, 404);
   assert.equal((await fetch(`${baseUrl}/server/index.mjs`)).status, 404);
   const rejectedOrigin = await fetch(`${baseUrl}/api/health`, { headers: { origin: "https://example.com" } });
@@ -50,7 +57,7 @@ test("照片可上传、读取并删除，元数据与文件保持一致", async
   const fileOrigin = await fetch(`${baseUrl}/api/health`, { headers: { origin: "null" } });
   assert.equal(fileOrigin.status, 200);
   assert.equal(fileOrigin.headers.get("access-control-allow-origin"), "null");
-  const health = await jsonRequest(`${baseUrl}/api/health`);
+  const health = await json(`${baseUrl}/api/health`);
   assert.equal(health.database, "ok");
   assert.equal(health.aiConfigured, false);
   const invalidPrompt = await fetch(`${baseUrl}/api/trips/parse`, {
@@ -64,7 +71,7 @@ test("照片可上传、读取并删除，元数据与文件保持一致", async
   assert.equal(invalidTrip.status, 400);
   assert.equal((await invalidTrip.json()).code, "VALIDATION_ERROR");
 
-  const { trip } = await jsonRequest(`${baseUrl}/api/trips`, {
+  const { trip } = await json(`${baseUrl}/api/trips`, {
     method: "POST",
     body: JSON.stringify({
       originalPrompt: "去杭州 2 天，1 个人",
@@ -89,7 +96,7 @@ test("照片可上传、读取并删除，元数据与文件保持一致", async
   assert.equal(invalidStatus.status, 400);
   assert.equal((await invalidStatus.json()).code, "VALIDATION_ERROR");
 
-  const updated = await jsonRequest(`${baseUrl}/api/trips/${trip.id}`, {
+  const updated = await json(`${baseUrl}/api/trips/${trip.id}`, {
     method: "PATCH",
     body: JSON.stringify({ title: "杭州慢游", expectedVersion: trip.version })
   });
@@ -101,10 +108,10 @@ test("照片可上传、读取并删除，元数据与文件保持一致", async
   });
   assert.equal(staleResponse.status, 409);
   assert.equal((await staleResponse.json()).code, "VERSION_CONFLICT");
-  const revisionHistory = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/revisions`);
+  const revisionHistory = await json(`${baseUrl}/api/trips/${trip.id}/revisions`);
   assert.deepEqual(revisionHistory.revisions, []);
 
-  const uploaded = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/photos`, {
+  const uploaded = await json(`${baseUrl}/api/trips/${trip.id}/photos`, {
     method: "POST",
     body: JSON.stringify({
       dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -118,53 +125,54 @@ test("照片可上传、读取并删除，元数据与文件保持一致", async
   assert.equal(imageResponse.status, 200);
   assert.equal(imageResponse.headers.get("content-type"), "image/png");
 
-  const deleted = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/photos/${uploaded.photo.id}`, { method: "DELETE" });
+  const deleted = await json(`${baseUrl}/api/trips/${trip.id}/photos/${uploaded.photo.id}`, { method: "DELETE" });
   assert.deepEqual(deleted.album.photos, []);
   assert.equal(deleted.album.coverPhotoId, undefined);
   assert.equal((await fetch(`${baseUrl}${uploaded.photo.url}`)).status, 404);
 
-  const addedItem = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/checklist`, {
+  const addedItem = await json(`${baseUrl}/api/trips/${trip.id}/checklist`, {
     method: "POST",
     body: JSON.stringify({ title: "打印酒店确认单", category: "booking", expectedVersion: deleted.trip.version })
   });
   assert.equal(addedItem.item.source, "manual");
   assert.equal(addedItem.checklist.items.length, 1);
-  const completedItem = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/checklist/${addedItem.item.id}`, {
+  const completedItem = await json(`${baseUrl}/api/trips/${trip.id}/checklist/${addedItem.item.id}`, {
     method: "PATCH",
     body: JSON.stringify({ completed: true, expectedVersion: addedItem.trip.version })
   });
   assert.equal(completedItem.checklist.items[0].completed, true);
-  const removedItem = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/checklist/${addedItem.item.id}`, {
+  const removedItem = await json(`${baseUrl}/api/trips/${trip.id}/checklist/${addedItem.item.id}`, {
     method: "DELETE",
     body: JSON.stringify({ expectedVersion: completedItem.trip.version })
   });
   assert.deepEqual(removedItem.checklist.items, []);
 
-  const readyTrip = await jsonRequest(`${baseUrl}/api/trips/${trip.id}`, {
+  const readyTrip = await json(`${baseUrl}/api/trips/${trip.id}`, {
     method: "PATCH",
     body: JSON.stringify({
       status: "ready",
+      durationDays: 1,
       expectedVersion: removedItem.trip.version,
       itinerary: [{
         id: "day-1", dayNumber: 1, date: "第 1 天", city: "杭州", theme: "西湖漫步", locked: false,
-        activities: [{ id: "activity-1", title: "游览西湖", category: "nature", timeSlot: "morning", durationMinutes: 120, reason: "欣赏湖景", notes: [], reservationRequired: false, locked: false }],
+        activities: [{ id: "activity-1", title: "游览西湖", category: "nature", timeSlot: "morning", durationMinutes: 120, reason: "欣赏湖景", notes: [], reservationRequired: false, locked: false }, { id: "activity-2", title: "自由休息", category: "free_time", timeSlot: "afternoon", durationMinutes: 60, reason: "放松", notes: [], reservationRequired: false, locked: false }],
         estimatedBudget: { min: 50, max: 100, currency: "CNY" }, tip: "穿舒适的鞋"
       }]
     })
   });
-  const shared = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/share`, {
+  const shared = await json(`${baseUrl}/api/trips/${trip.id}/share`, {
     method: "POST",
     body: JSON.stringify({ expectedVersion: readyTrip.trip.version })
   });
   assert.ok(shared.share.token);
-  const publicTrip = await jsonRequest(`${baseUrl}/api/shared/${shared.share.token}`);
+  const publicTrip = await json(`${baseUrl}/api/shared/${shared.share.token}`);
   assert.equal(publicTrip.trip.title, "杭州慢游");
   assert.equal(publicTrip.trip.id, undefined);
   assert.equal(publicTrip.trip.originalPrompt, undefined);
   assert.equal(publicTrip.trip.album, undefined);
   assert.equal(publicTrip.trip.checklist, undefined);
   assert.deepEqual(publicTrip.trip.preferences, { pace: "balanced" });
-  const revoked = await jsonRequest(`${baseUrl}/api/trips/${trip.id}/share`, {
+  const revoked = await json(`${baseUrl}/api/trips/${trip.id}/share`, {
     method: "DELETE",
     body: JSON.stringify({ expectedVersion: readyTrip.trip.version })
   });

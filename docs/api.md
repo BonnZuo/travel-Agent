@@ -3,6 +3,7 @@
 启动服务：
 
 ```bash
+npm ci
 npm start
 ```
 
@@ -13,6 +14,8 @@ npm start
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | `GET` | `/api/health` | 健康检查，并报告数据库与 AI 配置状态 |
+| `GET` | `/api/places/search?q=城市` | 查询城市候选，返回地区与城市地图链接 |
+| `GET` | `/api/weather?latitude=纬度&longitude=经度&date=可选日期` | 查询近期天气与所选日期可用状态，不需要 AI 密钥 |
 | `GET` | `/api/trips` | 获取全部旅行，按最近更新排序 |
 | `POST` | `/api/trips/parse` | 通过 AI 提取自然语言旅行需求 |
 | `POST` | `/api/trips` | 创建旅行草稿 |
@@ -78,6 +81,8 @@ curl -X POST http://localhost:3000/api/trips/parse \
 
 补充需求时，传入当前确认的 `currentIntent`。AI 只覆盖本次文本中明确修改的字段，未提及字段保持不变：
 
+模型内部输出包含 `updatedFields` 叶子路径列表，例如 `travelers.count`、`preferences.pace`。服务端只从该列表指定的路径合并结果，不用模型的整份快照覆盖已确认字段。清空字段也必须显式列入列表，例如取消预算时列 `budget` 并返回 `hasBudget:false`。这个字段是 AI 内部契约，浏览器仍接收原有 `changedFields` 顶层字段列表。模型对本轮修改意图的判断仍需用户确认。
+
 ```json
 {
   "prompt": "改成 3 个人，不要太赶",
@@ -100,6 +105,14 @@ curl -X PATCH http://localhost:3000/api/trips/TRIP_ID \
   -H 'content-type: application/json' \
   -d '{"status":"ready","title":"东京京都红叶之旅"}'
 ```
+
+## AI 输出校验
+
+人工 `POST /api/trips` 和 `PATCH /api/trips/:tripId` 对非空逐日日程也进行结构和一致性检查。日程数量须等于 durationDays，日号连续，日期与活动 ID 唯一，每日 2 至 4 项活动；费用币种一致且下限不高于上限。手动传入非法嵌套字段返回 400 / VALIDATION_ERROR，不写入数据。
+
+修改 startDate 会重新计算每日 date 和 endDate；startDate 为空字符串时清空精确日期。没有精确出发日时每日 date 可省略，界面按 dayNumber 显示。旧版“第 N 天”占位可在保存时转换，不视为 ISO 日期。ready 状态必须包含有效日程。只改 durationDays 而不更新已有日程会被拒绝。
+
+所有模型响应先通过 Ajv 校验对应 JSON Schema，再进入业务检查。缺失嵌套字段、非法类型、未知字段、负数费用、倒置区间或混合币种将返回 `502 / AI_INVALID_OUTPUT`，不会保存结果。首版生成按日号排序，以确认卡里的最新字段为准。人均总预算由五类分项的上下限分别相加并保留两位小数。
 
 ## AI 生成行程
 
@@ -143,6 +156,8 @@ curl -X POST http://localhost:3000/api/trips/TRIP_ID/revisions \
     "preserveLockedItems":true
   }'
 ```
+
+恢复锁定活动后还会检查每日 2 至 4 项活动限制、锁定项的相对顺序，以及有明确开始时间的活动是否重叠。只给出上午或下午时不能据此保证无时间冲突。若恢复的最终行程不同于模型候选，将增加一次只重算预算和住宿交通建议的调用；该调用失败时不会写入旅行和修订。每次调用单独使用配置的超时，整次调整可能经历两次等待。
 
 `scope: "days"` 只允许修改指定日期；`scope: "trip"` 可调整整个行程。响应包含保存后的 `trip`，以及受影响日期、修改摘要、预算变化和版本号组成的 `revision`。前端通过 `GET /api/trips/:tripId/revisions` 按时间倒序展示完整修改记录。
 

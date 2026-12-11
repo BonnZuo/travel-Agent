@@ -3,11 +3,24 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.local server/index.mjs",
     "dev": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --watch server/index.mjs",
     "check": "node server/validate.mjs",
     "test": "node --test server/*.test.mjs",
-    "test:api": "npm test"
+    "test:api": "npm test",
+    "test:browser": "node tools/browser-smoke.mjs",
+    "doctor": "node --env-file-if-exists=.env --env-file-if-exists=.env.local tools/doctor.mjs",
+    "evaluate": "node --env-file-if-exists=.env --env-file-if-exists=.env.local tools/evaluate.mjs",
+    "check:weather": "node tools/weather-live-check.mjs",
+    "midterm:check": "node --env-file-if-exists=.env --env-file-if-exists=.env.local tools/midterm-check.mjs",
+    "test:midterm": "node --test tools/tests/*.test.mjs"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1"
   }
 }

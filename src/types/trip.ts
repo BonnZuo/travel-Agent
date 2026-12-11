@@ -128,7 +128,8 @@ export interface Activity {
 export interface ItineraryDay {
   id: string;
   dayNumber: number;
-  date: ISODate;
+  /** 未确认精确出发日期时省略，由界面显示第几天。 */
+  date?: ISODate;
   city: string;
   theme: string;
   activities: Activity[];

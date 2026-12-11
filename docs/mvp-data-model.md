@@ -35,7 +35,7 @@ Trip
 
 `MoneyRange` 统一使用 `min`、`max` 与 `currency`。旅行价格变化快，避免把预估费用错误表达为精确报价。
 
-`budget` 保存用户的人均预算目标；`budgetEstimate` 保存 AI 生成的人均总预算区间、五类费用拆分与预算状态。二者分开存储，避免把用户约束误写成系统估算。
+`budget` 保存用户的人均预算目标；`budgetEstimate` 保存 AI 生成的人均总预算区间、五类费用拆分与预算状态。二者分开存储，避免把用户约束误写成系统估算。服务端以五类费用分项合计作为总预算，不直接信任模型单独给出的总数。
 
 ### 锁定粒度
 
@@ -50,6 +50,7 @@ Trip
 - 旅行日期使用 ISO `YYYY-MM-DD`。
 - `travelTiming` 保留用户给出的模糊时间描述；`startDate` 是用户可选的精确出发日期。
 - 设置 `startDate` 后，服务端依据 `durationDays` 自动计算 `endDate`。
+- 没有精确出发日期时省略每日 `date`，由界面显示第几天；更新或清空 `startDate` 时同步更新所有日期。
 - 活动的具体开始时间可选，格式为 `HH:mm`。
 - 首期同时保留 `timeSlot`（上午、下午、晚上、全天），使没有准确营业时间时仍能生成合理行程。
 
@@ -107,6 +108,8 @@ Trip
 ```
 
 ### 需求确认（未持久化）
+
+模型响应的内部 Schema 还包含 `updatedFields` 叶子字段路径列表。服务端基于此列表合并 currentIntent，保留没有声明修改的已确认字段和同行人扩展信息。最终评估结果中的 changedFields 仍使用顶层字段名。该路径列表由模型判断，尚不等同于对自然语言修改意图的独立证明。
 
 `POST /api/trips/parse` 返回 `TripIntentAssessment`，其中包含 `intent`、核心字段是否齐全的 `isReady`、`missingFields`、最多两条 `followUpQuestions` 和 `changedFields`。确认阶段只存在于当前浏览器会话；仅在核心字段齐全并点击生成时创建 `Trip`。
 

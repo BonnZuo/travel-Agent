@@ -1,4 +1,5 @@
 .DS_Store
+node_modules/
 网页.JPG
 .env
 .env.local
@@ -6,3 +7,6 @@ data/*.db
 data/*.db-shm
 data/*.db-wal
 data/uploads/
+data/evaluations/
+data/midterm/
+data/demo-live-uploads/

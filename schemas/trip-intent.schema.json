@@ -1,18 +1,18 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["origin", "destinations", "travelTiming", "durationDays", "travelers", "budget", "preferences", "followUpQuestions"],
+  "required": ["origin", "destinations", "travelTiming", "durationDays", "travelers", "budget", "preferences", "followUpQuestions", "updatedFields"],
   "properties": {
     "origin": { "type": "string" },
     "destinations": { "type": "array", "items": { "type": "string" } },
     "travelTiming": { "type": "string" },
-    "durationDays": { "type": "integer" },
+    "durationDays": { "type": "integer", "minimum": 0, "maximum": 30 },
     "travelers": {
       "type": "object",
       "additionalProperties": false,
       "required": ["count", "tripType"],
       "properties": {
-        "count": { "type": "integer" },
+        "count": { "type": "integer", "minimum": 0, "maximum": 20 },
         "tripType": { "type": "string", "enum": ["solo", "couple", "friends", "family", "business"] }
       }
     },
@@ -37,6 +37,7 @@
         "constraints": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "updatedFields": {"type": "array", "uniqueItems": true, "items": {"type": "string", "enum": ["origin", "destinations", "travelTiming", "durationDays", "travelers.count", "travelers.tripType", "budget", "preferences.interests", "preferences.pace", "preferences.avoid", "preferences.constraints"]}},
     "followUpQuestions": { "type": "array", "maxItems": 2, "items": { "type": "string" } }
   }
 }

@@ -11,6 +11,7 @@ const baseIntent = (overrides = {}) => ({
   budget: { perPerson: 5000, currency: "CNY", hasBudget: true },
   preferences: { interests: ["自然"], pace: "balanced", avoid: [], constraints: [] },
   followUpQuestions: [],
+  updatedFields: [],
   ...overrides
 });
 
@@ -18,9 +19,10 @@ async function withMockedDeepSeek(payload, run) {
   const originalFetch = globalThis.fetch;
   const originalKey = process.env.DEEPSEEK_API_KEY;
   process.env.DEEPSEEK_API_KEY = "test-key";
+  const queue = Array.isArray(payload) ? [...payload] : null;
   globalThis.fetch = async () => ({
     ok: true,
-    json: async () => ({ output_text: JSON.stringify(payload) })
+    json: async () => ({ output_text: JSON.stringify(queue ? queue.shift() : payload) })
   });
   try {
     await run();
@@ -70,7 +72,7 @@ test("补充需求只更新用户明确修改的人数", { concurrency: false },
     budget: { perPerson: 5000, currency: "CNY", categories: {} },
     preferences: { interests: ["自然"], pace: "balanced", avoid: [], constraints: [] }
   };
-  await withMockedDeepSeek(baseIntent({ travelers: { count: 3, tripType: "friends" } }), async () => {
+  await withMockedDeepSeek(baseIntent({ travelers: { count: 3, tripType: "friends" }, updatedFields: ["travelers.count"] }), async () => {
     const result = await extractTripIntent("改成 3 个人", currentIntent);
     assert.equal(result.intent.travelers.count, 3);
     assert.deepEqual(result.intent.destinations, ["新疆"]);
@@ -93,7 +95,7 @@ test("DeepSeek 超时时返回可识别的 504 错误", { concurrency: false }, 
   try {
     await assert.rejects(
       () => extractTripIntent("两个人去杭州三天"),
-      (error) => error.status === 504 && /1 秒内未响应/.test(error.message)
+      (error) => error.status === 504 && error.code === "AI_TIMEOUT" && /1 秒/.test(error.message)
     );
   } finally {
     globalThis.fetch = originalFetch;
@@ -101,6 +103,72 @@ test("DeepSeek 超时时返回可识别的 504 错误", { concurrency: false }, 
     else process.env.DEEPSEEK_API_KEY = originalKey;
     if (originalTimeout === undefined) delete process.env.DEEPSEEK_TIMEOUT_MS;
     else process.env.DEEPSEEK_TIMEOUT_MS = originalTimeout;
+  }
+});
+
+test("收到响应头后读取正文超时仍返回504而非JSON错误", { concurrency: false }, async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "test-key";
+  globalThis.fetch = async () => ({ ok: true, json: async () => { throw new DOMException("The operation was aborted", "AbortError"); } });
+  try {
+    await assert.rejects(() => extractTripIntent("一个人去杭州3天"), error => error.status === 504 && error.code === "AI_TIMEOUT");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = originalKey;
+  }
+});
+
+test("完成的非JSON正文仍报告输出格式错误", { concurrency: false }, async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "test-key";
+  globalThis.fetch = async () => new Response("not a JSON response", { status: 200 });
+  try {
+    await assert.rejects(() => extractTripIntent("一个人去杭州3天"), error => error.status === 502 && error.code === "AI_INVALID_OUTPUT");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = originalKey;
+  }
+});
+
+test("结构化需求解析使用配置的思考模式", { concurrency: false }, async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.DEEPSEEK_API_KEY;
+  const originalEffort = process.env.DEEPSEEK_REASONING_EFFORT;
+  process.env.DEEPSEEK_API_KEY = "test-key";
+  try {
+    for (const effort of ["none", "low"]) {
+      process.env.DEEPSEEK_REASONING_EFFORT = effort;
+      globalThis.fetch = async (_url, options) => {
+        assert.deepEqual(JSON.parse(options.body).reasoning, { effort });
+        return { ok: true, json: async () => ({ output_text: JSON.stringify(baseIntent()) }) };
+      };
+      assert.equal((await extractTripIntent("两个人去新疆7天")).isReady, true);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = originalKey;
+    if (originalEffort === undefined) delete process.env.DEEPSEEK_REASONING_EFFORT; else process.env.DEEPSEEK_REASONING_EFFORT = originalEffort;
+  }
+});
+
+test("只接受完整JSON围栏包装，拒绝围栏外说明和围栏内无效结构", { concurrency: false }, async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = "test-key";
+  let payload;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ output_text: payload }) });
+  try {
+    payload = '```json\n' + JSON.stringify(baseIntent()) + '\n```';
+    assert.equal((await extractTripIntent("两个人去新疆7天")).isReady, true);
+    payload = '这是结果：\n' + payload;
+    await assert.rejects(() => extractTripIntent("两个人去新疆7天"), error => error.code === "AI_INVALID_OUTPUT");
+    payload = '```json\n{}\n```';
+    await assert.rejects(() => extractTripIntent("两个人去新疆7天"), error => error.code === "AI_INVALID_OUTPUT");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = originalKey;
   }
 });
 
@@ -153,7 +221,7 @@ test("重规划拒绝每天超过四个主要活动", { concurrency: false }, as
     itinerary: [{ dayNumber: 1, city: "苏州", theme: "过密", activities: [1, 2, 3, 4, 5].map((number) => activity(`活动${number}`)), estimatedBudget: money, walkingDistanceKm: 12, transitMinutes: 60, transportationNotes: [], tip: "过密" }]
   };
   await withMockedDeepSeek(invalidPlan, async () => {
-    await assert.rejects(() => reviseItinerary(trip, { instruction: "多安排一些", scope: "trip" }), /活动数量不是 2–4 项/);
+    await assert.rejects(() => reviseItinerary(trip, { instruction: "多安排一些", scope: "trip" }), (error) => error.code === "AI_INVALID_OUTPUT");
   });
 });
 
@@ -194,7 +262,7 @@ test("局部重规划只修改指定日期并保留锁定活动", { concurrency:
       { dayNumber: 2, city: "乌鲁木齐", theme: "轻松漫步", activities: [{ title: "新活动", category: "nature", timeSlot: "afternoon", durationMinutes: 90, reason: "更轻松", notes: [], reservationRequired: false }, { title: "自由休息", category: "free_time", timeSlot: "evening", durationMinutes: 60, reason: "控制节奏", notes: [], reservationRequired: false }], estimatedBudget: { min: 80, max: 150, currency: "CNY" }, walkingDistanceKm: 2.5, transitMinutes: 20, transportationNotes: ["短途打车与步行"], tip: "放慢节奏" }
     ]
   };
-  await withMockedDeepSeek(revisedByModel, async () => {
+  await withMockedDeepSeek([revisedByModel, { budgetSummary: revisedByModel.budgetSummary, recommendations: revisedByModel.recommendations }], async () => {
     const result = await reviseItinerary(trip, { instruction: "第二天轻松一点", scope: "days", affectedDayNumbers: [2], preserveLockedItems: true });
     assert.deepEqual(result.itinerary[0], trip.itinerary[0]);
     assert.equal(result.itinerary[1].theme, "轻松漫步");

@@ -134,14 +134,14 @@
     },
     "itineraryDay": {
       "type": "object",
-      "required": ["id", "dayNumber", "date", "city", "theme", "activities", "estimatedBudget", "locked"],
+      "required": ["id", "dayNumber", "city", "theme", "activities", "estimatedBudget", "locked"],
       "properties": {
-        "id": { "type": "string" },
-        "dayNumber": { "type": "integer", "minimum": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "dayNumber": { "type": "integer", "minimum": 1, "maximum": 30 },
         "date": { "type": "string", "format": "date" },
         "city": { "type": "string" },
         "theme": { "type": "string" },
-        "activities": { "type": "array", "items": { "$ref": "#/$defs/activity" } },
+        "activities": { "type": "array", "minItems": 2, "maxItems": 4, "items": { "$ref": "#/$defs/activity" } },
         "estimatedBudget": { "$ref": "#/$defs/moneyRange" },
         "walkingDistanceKm": { "type": "number", "minimum": 0 },
         "transitMinutes": { "type": "integer", "minimum": 0 },
@@ -155,12 +155,14 @@
       "type": "object",
       "required": ["id", "title", "category", "timeSlot", "notes", "reservationRequired", "locked"],
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
         "title": { "type": "string" },
         "category": { "enum": ["transport", "accommodation", "attraction", "food", "shopping", "nature", "culture", "experience", "free_time"] },
         "timeSlot": { "enum": ["morning", "afternoon", "evening", "all_day"] },
-        "startTime": { "type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$" },
-        "durationMinutes": { "type": "integer", "minimum": 0 },
+        "startTime": { "type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "durationMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+        "place": { "$ref": "#/$defs/place" },
+        "travelFromPrevious": { "$ref": "#/$defs/travelLeg" },
         "reason": { "type": "string" },
         "estimatedCost": { "$ref": "#/$defs/moneyRange" },
         "notes": { "type": "array", "items": { "type": "string" } },
@@ -168,6 +170,48 @@
         "locked": { "type": "boolean" }
       },
       "additionalProperties": false
+    },
+    "travelLeg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "from",
+        "to"
+      ],
+      "properties": {
+        "mode": {
+          "enum": [
+            "flight",
+            "train",
+            "metro",
+            "bus",
+            "taxi",
+            "walk",
+            "drive",
+            "ferry"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/place"
+        },
+        "to": {
+          "$ref": "#/$defs/place"
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "estimatedCost": {
+          "$ref": "#/$defs/moneyRange"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
     },
     "place": {
       "type": "object",
@@ -185,14 +229,14 @@
       "type": "object",
       "required": ["id", "tripId", "url", "uploadStatus", "createdAt"],
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
         "tripId": { "type": "string" },
         "url": { "type": "string", "format": "uri" },
         "thumbnailUrl": { "type": "string", "format": "uri" },
         "caption": { "type": "string", "maxLength": 280 },
         "takenAt": { "type": "string", "format": "date-time" },
         "place": { "$ref": "#/$defs/place" },
-        "dayNumber": { "type": "integer", "minimum": 1 },
+        "dayNumber": { "type": "integer", "minimum": 1, "maximum": 30 },
         "uploadStatus": { "enum": ["pending", "uploading", "ready", "failed"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -202,7 +246,7 @@
       "type": "object",
       "required": ["id", "tripId", "title", "photos", "createdAt", "updatedAt"],
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
         "tripId": { "type": "string" },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "coverPhotoId": { "type": "string" },
@@ -216,7 +260,7 @@
       "type": "object",
       "required": ["id", "title", "category", "reason", "completed", "source", "createdAt"],
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
         "title": { "type": "string", "minLength": 1, "maxLength": 160 },
         "category": { "enum": ["documents", "booking", "packing", "health", "money", "other"] },
         "reason": { "type": "string", "maxLength": 280 },
@@ -230,7 +274,7 @@
       "type": "object",
       "required": ["id", "tripId", "items", "updatedAt"],
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
         "tripId": { "type": "string" },
         "items": { "type": "array", "items": { "$ref": "#/$defs/checklistItem" } },
         "updatedAt": { "type": "string", "format": "date-time" }
